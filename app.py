@@ -12,9 +12,6 @@ try:
 except Exception:
     BARCODE_AVAILABLE = False
 
-# ---------------------------------------------------------
-# Page Config & Mobile-First Styling
-# ---------------------------------------------------------
 st.set_page_config(
     page_title="JW Resellers | Sourcing Scout",
     page_icon="🏷️",
@@ -27,24 +24,21 @@ st.markdown(
     .stButton>button { width: 100%; border-radius: 8px; font-weight: 600; }
     .verdict-buy {
         background-color: #16a34a; color: white; padding: 14px;
-        border-radius: 10px; text-align: center; font-size: 1.3rem; font-weight: 700;
+        border-radius: 10px; text-align: center; font-size: 1.25rem; font-weight: 700;
     }
     .verdict-maybe {
         background-color: #d97706; color: white; padding: 14px;
-        border-radius: 10px; text-align: center; font-size: 1.3rem; font-weight: 700;
+        border-radius: 10px; text-align: center; font-size: 1.25rem; font-weight: 700;
     }
     .verdict-pass {
         background-color: #dc2626; color: white; padding: 14px;
-        border-radius: 10px; text-align: center; font-size: 1.3rem; font-weight: 700;
+        border-radius: 10px; text-align: center; font-size: 1.25rem; font-weight: 700;
     }
     </style>
     """,
     unsafe_allow_html=True,
 )
 
-# ---------------------------------------------------------
-# Category Fee & Shipping Presets (Origin: Crestview, FL)
-# ---------------------------------------------------------
 CATEGORY_FEES = {
     "Clothing, Shoes & Accessories (13.6% + $0.40)": (0.136, 0.40),
     "Athletic Shoes > $150 (8% + $0.40)": (0.080, 0.40),
@@ -63,22 +57,16 @@ SHIPPING_PRESETS = {
     "Buyer Pays Calculated Shipping ($0 seller cost)": 0.00,
 }
 
-# ---------------------------------------------------------
-# Session State Initialization
-# ---------------------------------------------------------
-if "search_query" not in st.session_state:
-    st.session_state.search_query = ""
-if "detected_upc" not in st.session_state:
-    st.session_state.detected_upc = ""
-if "active_stats" not in st.session_state:
-    st.session_state.active_stats = None
-if "sourcing_log" not in st.session_state:
-    st.session_state.sourcing_log = []
+for key, default in [
+    ("search_query", ""),
+    ("detected_upc", ""),
+    ("active_stats", None),
+    ("sourcing_log", []),
+]:
+    if key not in st.session_state:
+        st.session_state[key] = default
 
 
-# ---------------------------------------------------------
-# eBay Browse API Helpers (Optional via st.secrets)
-# ---------------------------------------------------------
 @st.cache_data(ttl=6600, show_spinner=False)
 def get_ebay_oauth_token(client_id: str, client_secret: str) -> str | None:
     url = "https://api.ebay.com/identity/v1/oauth2/token"
@@ -97,15 +85,15 @@ def get_ebay_oauth_token(client_id: str, client_secret: str) -> str | None:
     return None
 
 
-def query_ebay_active(query: str, gtin: str = "", image_bytes: bytes | None = None):
+def query_ebay_active(query: str, gtin: str = "", image_bytes: bytes | None = None, condition: str = "Any"):
     client_id = st.secrets.get("EBAY_CLIENT_ID", "")
     client_secret = st.secrets.get("EBAY_CLIENT_SECRET", "")
     if not client_id or not client_secret:
-        return {"error": "No eBay API keys configured in st.secrets (using deep-link mode)."}
+        return {"error": "Missing EBAY_CLIENT_ID or EBAY_CLIENT_SECRET in Streamlit Secrets."}
 
     token = get_ebay_oauth_token(client_id, client_secret)
     if not token:
-        return {"error": "Failed to authenticate with eBay OAuth."}
+        return {"error": "eBay OAuth failed—verify your Production Client ID and reset Cert ID."}
 
     headers = {
         "Authorization": f"Bearer {token}",
@@ -113,25 +101,30 @@ def query_ebay_active(query: str, gtin: str = "", image_bytes: bytes | None = No
         "Content-Type": "application/json",
     }
 
+    cond_filter = ""
+    if condition == "New / Sealed":
+        cond_filter = "&filter=conditions:%7BNEW%7D"
+    elif condition == "Pre-Owned":
+        cond_filter = "&filter=conditions:%7BUSED%7D"
+
     if image_bytes:
-        url = "https://api.ebay.com/buy/browse/v1/item_summary/search_by_image?limit=20"
+        url = f"https://api.ebay.com/buy/browse/v1/item_summary/search_by_image?limit=25{cond_filter}"
         b64_img = base64.b64encode(image_bytes).decode()
         resp = requests.post(url, headers=headers, json={"image": b64_img}, timeout=15)
     elif gtin:
-        url = f"https://api.ebay.com/buy/browse/v1/item_summary/search?gtin={urllib.parse.quote(gtin)}&limit=20"
+        url = f"https://api.ebay.com/buy/browse/v1/item_summary/search?gtin={urllib.parse.quote(gtin)}&limit=25{cond_filter}"
         resp = requests.get(url, headers=headers, timeout=12)
     else:
-        url = f"https://api.ebay.com/buy/browse/v1/item_summary/search?q={urllib.parse.quote(query)}&limit=20"
+        url = f"https://api.ebay.com/buy/browse/v1/item_summary/search?q={urllib.parse.quote(query)}&limit=25{cond_filter}"
         resp = requests.get(url, headers=headers, timeout=12)
 
     if resp.status_code != 200:
-        return {"error": f"eBay API HTTP {resp.status_code}: {resp.text[:160]}"}
+        return {"error": f"eBay API HTTP {resp.status_code}: {resp.text[:200]}"}
 
     data = resp.json()
     items = data.get("itemSummaries", [])
     total = data.get("total", len(items))
-    prices = []
-    titles = []
+    records = []
     for item in items:
         price_val = float(item.get("price", {}).get("value", 0))
         ship_opts = item.get("shippingOptions", [])
@@ -139,20 +132,32 @@ def query_ebay_active(query: str, gtin: str = "", image_bytes: bytes | None = No
         if ship_opts and "shippingCost" in ship_opts[0]:
             ship_val = float(ship_opts[0]["shippingCost"].get("value", 0))
         if price_val > 0:
-            prices.append(price_val + ship_val)
-            titles.append(item.get("title", ""))
+            cats = item.get("categories", [])
+            cat_name = cats[0].get("categoryName", "") if cats else ""
+            records.append(
+                {
+                    "title": item.get("title", ""),
+                    "landed": price_val + ship_val,
+                    "cond": item.get("condition", ""),
+                    "category": cat_name,
+                    "url": item.get("itemWebUrl", ""),
+                    "img": item.get("thumbnailImages", [{}])[0].get("imageUrl", "")
+                    if item.get("thumbnailImages")
+                    else item.get("image", {}).get("imageUrl", ""),
+                }
+            )
 
-    if not prices:
-        return {"total": total, "prices": [], "titles": titles}
+    if not records:
+        return {"total": total, "records": []}
 
-    prices_sorted = sorted(prices)
-    median_active = prices_sorted[len(prices_sorted) // 2]
+    landed_sorted = sorted(r["landed"] for r in records)
+    median_active = landed_sorted[len(landed_sorted) // 2]
     return {
         "total": total,
-        "low": min(prices_sorted),
+        "low": landed_sorted[0],
         "median": median_active,
-        "high": max(prices_sorted),
-        "titles": titles[:5],
+        "high": landed_sorted[-1],
+        "records": records[:5],
     }
 
 
@@ -161,7 +166,7 @@ def build_sold_url(query: str, condition: str) -> str:
         "_nkw": query.strip(),
         "LH_Sold": "1",
         "LH_Complete": "1",
-        "_sop": "13",  # End date: recent first
+        "_sop": "13",
     }
     if condition == "New / Sealed":
         params["LH_ItemCondition"] = "1000"
@@ -175,15 +180,20 @@ def build_terapeak_url(query: str) -> str:
     return f"https://www.ebay.com/sh/research?marketplace=EBAY-US&keywords={encoded}&dayRange=90&tabName=SOLD"
 
 
-# ---------------------------------------------------------
-# UI Header
-# ---------------------------------------------------------
-st.title("🏷️ JW Resellers Sourcing Scout")
-st.caption("Camera UPC/Visual Scan • Signed-In Sold Comps • Net Margin Check")
+# Sidebar API Status Check
+with st.sidebar:
+    st.header("⚙️ API Connection")
+    if st.button("Test eBay Production API"):
+        test_res = query_ebay_active("Free People sweater")
+        if "error" in test_res:
+            st.error(test_res["error"])
+        else:
+            st.success(f"Connected! Found {test_res.get('total', 0):,} active listings.")
 
-# ---------------------------------------------------------
-# STEP 1: Camera Scan or Manual Item Input
-# ---------------------------------------------------------
+st.title("🏷️ JW Resellers Sourcing Scout")
+st.caption("Camera UPC & Visual Match • Live Active Supply • Sold Comps & Margin")
+
+# STEP 1: Camera Scan
 with st.expander("📸 Step 1: Camera Scan (Barcode or Visual Match)", expanded=True):
     scan_mode = st.radio(
         "Scan Mode",
@@ -202,54 +212,67 @@ with st.expander("📸 Step 1: Camera Scan (Barcode or Visual Match)", expanded=
                     st.session_state.detected_upc = upc_code
                     st.session_state.search_query = upc_code
                     st.success(f"Detected Barcode: **{upc_code}**")
-                    if st.button("Lookup UPC on eBay Browse API"):
+                    if st.button("Lookup UPC on eBay"):
                         st.session_state.active_stats = query_ebay_active(upc_code, gtin=upc_code)
-                        if st.session_state.active_stats.get("titles"):
-                            st.session_state.search_query = st.session_state.active_stats["titles"][0]
+                        if st.session_state.active_stats.get("records"):
+                            st.session_state.search_query = st.session_state.active_stats["records"][0]["title"]
                 else:
-                    st.warning("No barcode detected. Try moving closer or enter brand/style below.")
+                    st.warning("No barcode detected—move closer or type brand/style below.")
             else:
-                st.info("Local `pyzbar` library not installed—enter UPC or keywords below.")
+                st.info("Install `libzbar0` + `pyzbar` for automatic UPC reading, or enter text below.")
         else:
-            if st.button("Search Visually Similar Active Listings"):
+            if st.button("Find Visually Similar Items on eBay"):
                 st.session_state.active_stats = query_ebay_active("", image_bytes=cam_photo.getvalue())
-                if st.session_state.active_stats.get("titles"):
-                    st.session_state.search_query = st.session_state.active_stats["titles"][0]
+                if st.session_state.active_stats.get("records"):
+                    st.session_state.search_query = st.session_state.active_stats["records"][0]["title"]
 
-# ---------------------------------------------------------
-# STEP 2: Item Search & One-Tap Sold Comps Deep Links
-# ---------------------------------------------------------
-st.subheader("🔍 Step 2: Check Sold Comps")
+# STEP 2: Active Supply & Sold Deep Links
+st.subheader("🔍 Step 2: Active Supply & Sold Comps")
 
 col_q, col_cond = st.columns([2, 1])
 with col_q:
     item_query = st.text_input(
         "Brand / Style / UPC",
         value=st.session_state.search_query,
-        placeholder="e.g., Free People Miranda Sweater or 1917068",
+        placeholder="e.g., Free People Miranda Sweater",
     )
 with col_cond:
     condition = st.selectbox("Condition", ["Any", "New / Sealed", "Pre-Owned"])
 
-if st.button("Check Active Supply (Optional eBay API)"):
+if st.button("Search Active eBay Listings"):
     if item_query.strip():
         st.session_state.active_stats = query_ebay_active(
             item_query.strip(),
             gtin=item_query.strip() if item_query.strip().isdigit() else "",
+            condition=condition,
         )
 
 if st.session_state.active_stats:
     stats = st.session_state.active_stats
     if "error" in stats:
-        st.caption(f"ℹ️ {stats['error']}")
-    elif "median" in stats:
+        st.error(stats["error"])
+    elif stats.get("records"):
         c1, c2, c3, c4 = st.columns(4)
-        c1.metric("Active Count", stats["total"])
+        c1.metric("Active Supply", f"{stats['total']:,}")
         c2.metric("Active Low", f"${stats['low']:.2f}")
         c3.metric("Active Med", f"${stats['median']:.2f}")
         c4.metric("Active High", f"${stats['high']:.2f}")
-        if stats["titles"]:
-            st.caption("Top active match: " + stats["titles"][0])
+
+        with st.expander("Top Active Matches (Tap 'Use' to Refine Search)", expanded=True):
+            for idx, rec in enumerate(stats["records"]):
+                col_img, col_txt, col_btn = st.columns([1, 3, 1])
+                with col_img:
+                    if rec["img"]:
+                        st.image(rec["img"], width=65)
+                with col_txt:
+                    st.markdown(f"**${rec['landed']:.2f}** — {rec['title']}")
+                    st.caption(f"{rec['cond']} • {rec['category']}")
+                with col_btn:
+                    if st.button("Use", key=f"use_title_{idx}"):
+                        st.session_state.search_query = rec["title"]
+                        st.rerun()
+    else:
+        st.warning("0 active listings found for that exact query/barcode.")
 
 if item_query.strip():
     sold_url = build_sold_url(item_query, condition)
@@ -260,9 +283,7 @@ if item_query.strip():
     with link_c2:
         st.link_button("📊 Open Terapeak (90d)", terapeak_url)
 
-# ---------------------------------------------------------
-# STEP 3: Net Profit & Buy / Pass Decision
-# ---------------------------------------------------------
+# STEP 3: Net Profit & Verdict
 st.subheader("💰 Step 3: Net Profit & Verdict")
 
 p1, p2 = st.columns(2)
@@ -304,9 +325,7 @@ else:
     verdict = "PASS"
     st.markdown(f'<div class="verdict-pass">🛑 PASS — Only ${net_profit:.2f} Net</div>', unsafe_allow_html=True)
 
-# ---------------------------------------------------------
-# STEP 4: Sourcing Run Log & CSV Export
-# ---------------------------------------------------------
+# STEP 4: Sourcing Log
 if st.button("➕ Save Item to Today's Sourcing Log"):
     st.session_state.sourcing_log.append(
         {
