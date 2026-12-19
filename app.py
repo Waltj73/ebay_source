@@ -62,6 +62,11 @@ for key, default in [
     ("detected_upc", ""),
     ("active_stats", None),
     ("sourcing_log", []),
+    ("tp_avg_sold", 0.0),
+    ("tp_avg_ship", 0.0),
+    ("tp_sell_through", 0.0),
+    ("tp_sellers", 0),
+    ("est_sale_price", 45.00),
 ]:
     if key not in st.session_state:
         st.session_state[key] = default
@@ -175,9 +180,18 @@ def build_sold_url(query: str, condition: str) -> str:
     return "https://www.ebay.com/sch/i.html?" + urllib.parse.urlencode(params)
 
 
-def build_terapeak_url(query: str) -> str:
-    encoded = urllib.parse.quote(query.strip())
-    return f"https://www.ebay.com/sh/research?marketplace=EBAY-US&keywords={encoded}&dayRange=90&tabName=SOLD"
+def build_terapeak_url(query: str, condition: str, day_range: int = 90) -> str:
+    params = {
+        "marketplace": "EBAY-US",
+        "keywords": query.strip(),
+        "dayRange": str(day_range),
+        "tabName": "SOLD",
+    }
+    if condition == "New / Sealed":
+        params["conditionId"] = "1000"
+    elif condition == "Pre-Owned":
+        params["conditionId"] = "3000"
+    return "https://www.ebay.com/sh/research?" + urllib.parse.urlencode(params)
 
 
 # Sidebar API Status Check
@@ -189,9 +203,15 @@ with st.sidebar:
             st.error(test_res["error"])
         else:
             st.success(f"Connected! Found {test_res.get('total', 0):,} active listings.")
+    st.divider()
+    st.caption(
+        "**Note:** eBay does not expose Terapeak / Product Research sold data via public API. "
+        "Use the one-tap deep links in Step 2 to open your signed-in Research tab, then plug the "
+        "top summary bar numbers into the Quick-Check box."
+    )
 
 st.title("🏷️ JW Resellers Sourcing Scout")
-st.caption("Camera UPC & Visual Match • Live Active Supply • Sold Comps & Margin")
+st.caption("Camera UPC & Visual Match • Live Active Supply • Research Tab & Margin")
 
 # STEP 1: Camera Scan
 with st.expander("📸 Step 1: Camera Scan (Barcode or Visual Match)", expanded=True):
@@ -226,15 +246,15 @@ with st.expander("📸 Step 1: Camera Scan (Barcode or Visual Match)", expanded=
                 if st.session_state.active_stats.get("records"):
                     st.session_state.search_query = st.session_state.active_stats["records"][0]["title"]
 
-# STEP 2: Active Supply & Sold Deep Links
-st.subheader("🔍 Step 2: Active Supply & Sold Comps")
+# STEP 2: Active Supply & Research Tab Deep Links
+st.subheader("🔍 Step 2: Active Supply & Research Tab")
 
 col_q, col_cond = st.columns([2, 1])
 with col_q:
     item_query = st.text_input(
         "Brand / Style / UPC",
         value=st.session_state.search_query,
-        placeholder="e.g., Free People Miranda Sweater",
+        placeholder="e.g., Fabletics leggings pockets",
     )
 with col_cond:
     condition = st.selectbox("Condition", ["Any", "New / Sealed", "Pre-Owned"])
@@ -258,7 +278,7 @@ if st.session_state.active_stats:
         c3.metric("Active Med", f"${stats['median']:.2f}")
         c4.metric("Active High", f"${stats['high']:.2f}")
 
-        with st.expander("Top Active Matches (Tap 'Use' to Refine Search)", expanded=True):
+        with st.expander("Top Active Matches (Tap 'Use' to Refine Search)", expanded=False):
             for idx, rec in enumerate(stats["records"]):
                 col_img, col_txt, col_btn = st.columns([1, 3, 1])
                 with col_img:
@@ -276,21 +296,53 @@ if st.session_state.active_stats:
 
 if item_query.strip():
     sold_url = build_sold_url(item_query, condition)
-    terapeak_url = build_terapeak_url(item_query)
-    link_c1, link_c2 = st.columns(2)
+    tp_90_url = build_terapeak_url(item_query, condition, day_range=90)
+    tp_365_url = build_terapeak_url(item_query, condition, day_range=365)
+    link_c1, link_c2, link_c3 = st.columns(3)
     with link_c1:
-        st.link_button("📲 Open eBay Sold Comps", sold_url, type="primary")
+        st.link_button("📲 Sold Comps", sold_url, type="primary")
     with link_c2:
-        st.link_button("📊 Open Terapeak (90d)", terapeak_url)
+        st.link_button("📊 Research (90d)", tp_90_url)
+    with link_c3:
+        st.link_button("📅 Research (1yr)", tp_365_url)
+
+# Optional Terapeak / Research Summary Input
+with st.expander("📊 Plug In Research Tab Numbers (Auto-Prices & Checks Sell-Through)", expanded=True):
+    r1, r2, r3, r4 = st.columns(4)
+    with r1:
+        tp_avg_sold = st.number_input("Avg Sold ($)", min_value=0.0, value=st.session_state.tp_avg_sold, step=0.50)
+    with r2:
+        tp_avg_ship = st.number_input("Avg Ship ($)", min_value=0.0, value=st.session_state.tp_avg_ship, step=0.25)
+    with r3:
+        tp_sell_through = st.number_input("Sell-Through (%)", min_value=0.0, max_value=1000.0, value=st.session_state.tp_sell_through, step=1.0)
+    with r4:
+        tp_sellers = st.number_input("Total Sellers", min_value=0, value=st.session_state.tp_sellers, step=1)
+
+    st.session_state.tp_avg_sold = tp_avg_sold
+    st.session_state.tp_avg_ship = tp_avg_ship
+    st.session_state.tp_sell_through = tp_sell_through
+    st.session_state.tp_sellers = tp_sellers
+
+    if tp_avg_sold > 0:
+        st.caption(f"Market Avg Landed Price: **${tp_avg_sold + tp_avg_ship:.2f}** (${tp_avg_sold:.2f} item + ${tp_avg_ship:.2f} shipping)")
+        if st.button("Use Research Avg Sold Price in Step 3"):
+            st.session_state.est_sale_price = tp_avg_sold
+            st.rerun()
 
 # STEP 3: Net Profit & Verdict
 st.subheader("💰 Step 3: Net Profit & Verdict")
 
 p1, p2 = st.columns(2)
 with p1:
-    buy_cost = st.number_input("Buy Price ($)", min_value=0.0, value=8.00, step=0.50)
+    buy_cost = st.number_input("Buy Price ($)", min_value=0.0, value=5.00, step=0.50)
 with p2:
-    est_sale_price = st.number_input("Est. Sold Price ($)", min_value=0.0, value=45.00, step=1.00)
+    est_sale_price = st.number_input(
+        "Est. Sold Price ($)",
+        min_value=0.0,
+        value=st.session_state.est_sale_price,
+        step=1.00,
+    )
+    st.session_state.est_sale_price = est_sale_price
 
 ship_preset = st.selectbox("Package & Shipping Tier", list(SHIPPING_PRESETS.keys()))
 est_shipping = st.number_input(
@@ -315,15 +367,37 @@ m1.metric("Net Profit", f"${net_profit:.2f}")
 m2.metric("ROI", f"{roi:.0f}%")
 m3.metric("Break-Even", f"${break_even:.2f}")
 
-if net_profit >= 15.0 and roi >= 100.0:
-    verdict = "BUY"
-    st.markdown(f'<div class="verdict-buy">✅ STRONG BUY — ${net_profit:.2f} Net ({roi:.0f}% ROI)</div>', unsafe_allow_html=True)
-elif net_profit >= 8.0 and roi >= 50.0:
+# Verdict gated by BOTH profit and Sell-Through Rate (when entered)
+low_velocity = (tp_sell_through > 0 and tp_sell_through < 20.0)
+med_velocity = (20.0 <= tp_sell_through < 35.0)
+
+if net_profit >= 15.0 and roi >= 100.0 and not low_velocity:
+    if med_velocity:
+        verdict = "MAYBE"
+        st.markdown(
+            f'<div class="verdict-maybe">⚠️ MAYBE (Slow {tp_sell_through:.1f}% STR) — ${net_profit:.2f} Net</div>',
+            unsafe_allow_html=True,
+        )
+    else:
+        verdict = "BUY"
+        str_txt = f" • {tp_sell_through:.1f}% STR" if tp_sell_through > 0 else ""
+        st.markdown(
+            f'<div class="verdict-buy">✅ STRONG BUY — ${net_profit:.2f} Net ({roi:.0f}% ROI{str_txt})</div>',
+            unsafe_allow_html=True,
+        )
+elif net_profit >= 8.0 and roi >= 50.0 and not low_velocity:
     verdict = "MAYBE"
-    st.markdown(f'<div class="verdict-maybe">⚠️ MAYBE / ONLY IF FAST MOVER — ${net_profit:.2f} Net</div>', unsafe_allow_html=True)
+    st.markdown(
+        f'<div class="verdict-maybe">⚠️ MAYBE / ONLY IF FAST MOVER — ${net_profit:.2f} Net</div>',
+        unsafe_allow_html=True,
+    )
 else:
     verdict = "PASS"
-    st.markdown(f'<div class="verdict-pass">🛑 PASS — Only ${net_profit:.2f} Net</div>', unsafe_allow_html=True)
+    reason = f"Low {tp_sell_through:.1f}% STR" if low_velocity else f"Only ${net_profit:.2f} Net"
+    st.markdown(
+        f'<div class="verdict-pass">🛑 PASS — {reason}</div>',
+        unsafe_allow_html=True,
+    )
 
 # STEP 4: Sourcing Log
 if st.button("➕ Save Item to Today's Sourcing Log"):
@@ -332,6 +406,8 @@ if st.button("➕ Save Item to Today's Sourcing Log"):
             "Time": datetime.now().strftime("%H:%M"),
             "Item": item_query or "Untitled Scan",
             "Condition": condition,
+            "STR (%)": round(tp_sell_through, 1) if tp_sell_through > 0 else "",
+            "Sellers": tp_sellers if tp_sellers > 0 else "",
             "Buy ($)": round(buy_cost, 2),
             "Est Sale ($)": round(est_sale_price, 2),
             "Ship ($)": round(est_shipping, 2),
